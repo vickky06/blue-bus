@@ -187,3 +187,36 @@ func TestSend_LargePayload(t *testing.T) {
 	require.Len(t, msgs, 1)
 	assert.Equal(t, 100_000, len(msgs[0].(map[string]any)["body"].(string)))
 }
+
+func TestPublishAndLookup_ByRole(t *testing.T) {
+	srv := newTestServer(t)
+	token := joinAs(t, srv, "replication")
+	callTool(t, srv, "publish", map[string]any{
+		"key": "error-codes", "value": `{"401":"unauthorized"}`, "description": "HTTP errors",
+	}, token)
+	result := callTool(t, srv, "lookup", map[string]any{"role": "replication"}, "")
+	entries := result["entries"].([]any)
+	require.Len(t, entries, 1)
+	assert.Equal(t, `{"401":"unauthorized"}`, entries[0].(map[string]any)["value"])
+}
+
+func TestPublish_Upserts(t *testing.T) {
+	srv := newTestServer(t)
+	token := joinAs(t, srv, "gateway")
+	callTool(t, srv, "publish", map[string]any{"key": "schema", "value": "v1"}, token)
+	callTool(t, srv, "publish", map[string]any{"key": "schema", "value": "v2"}, token)
+	result := callTool(t, srv, "lookup", map[string]any{"role": "gateway", "key": "schema"}, "")
+	entries := result["entries"].([]any)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "v2", entries[0].(map[string]any)["value"])
+}
+
+func TestLookup_NoFilter_ReturnsAll(t *testing.T) {
+	srv := newTestServer(t)
+	t1 := joinAs(t, srv, "frontend")
+	t2 := joinAs(t, srv, "replication")
+	callTool(t, srv, "publish", map[string]any{"key": "k", "value": "fe"}, t1)
+	callTool(t, srv, "publish", map[string]any{"key": "k", "value": "be"}, t2)
+	result := callTool(t, srv, "lookup", map[string]any{}, "")
+	assert.Len(t, result["entries"].([]any), 2)
+}

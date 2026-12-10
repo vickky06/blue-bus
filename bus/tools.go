@@ -143,12 +143,82 @@ func (s *Server) handleRecv(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	return mcp.NewToolResultText(string(payload)), nil
 }
 
-// handlePublish is a stub — not yet implemented.
-func (s *Server) handlePublish(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return mcp.NewToolResultError("publish: not implemented"), nil
+// handlePublish validates the caller's session and upserts a key-value entry
+// into the registry under the caller's role.
+func (s *Server) handlePublish(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	token := tokenFromRequest(ctx)
+	sess, ok := s.sess.Get(token)
+	if !ok || token == "" {
+		return mcp.NewToolResultError("publish: missing or invalid token"), nil
+	}
+
+	args := req.GetArguments()
+
+	key, ok := args["key"].(string)
+	if !ok || key == "" {
+		return mcp.NewToolResultError("publish: 'key' is required"), nil
+	}
+
+	value, ok := args["value"].(string)
+	if !ok || value == "" {
+		return mcp.NewToolResultError("publish: 'value' is required"), nil
+	}
+
+	description, _ := args["description"].(string)
+
+	if err := s.db.UpsertEntry(store.Entry{
+		Role:        sess.Role,
+		Key:         key,
+		Value:       value,
+		Description: description,
+		UpdatedAt:   time.Now().UTC(),
+	}); err != nil {
+		return nil, fmt.Errorf("handlePublish: UpsertEntry: %w", err)
+	}
+
+	payload, err := json.Marshal(map[string]bool{"ok": true})
+	if err != nil {
+		return nil, fmt.Errorf("handlePublish: marshal: %w", err)
+	}
+
+	return mcp.NewToolResultText(string(payload)), nil
 }
 
-// handleLookup is a stub — not yet implemented.
-func (s *Server) handleLookup(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	return mcp.NewToolResultError("lookup: not implemented"), nil
+// handleLookup returns registry entries optionally filtered by role and key.
+// No token is required.
+func (s *Server) handleLookup(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := req.GetArguments()
+	role, _ := args["role"].(string)
+	key, _ := args["key"].(string)
+
+	entries, err := s.db.LookupEntries(role, key)
+	if err != nil {
+		return nil, fmt.Errorf("handleLookup: LookupEntries: %w", err)
+	}
+
+	type entryOut struct {
+		Role        string `json:"role"`
+		Key         string `json:"key"`
+		Value       string `json:"value"`
+		Description string `json:"description"`
+		UpdatedAt   string `json:"updated_at"`
+	}
+
+	out := make([]entryOut, len(entries))
+	for i, e := range entries {
+		out[i] = entryOut{
+			Role:        e.Role,
+			Key:         e.Key,
+			Value:       e.Value,
+			Description: e.Description,
+			UpdatedAt:   e.UpdatedAt.Format(time.RFC3339),
+		}
+	}
+
+	payload, err := json.Marshal(map[string]any{"entries": out})
+	if err != nil {
+		return nil, fmt.Errorf("handleLookup: marshal: %w", err)
+	}
+
+	return mcp.NewToolResultText(string(payload)), nil
 }
