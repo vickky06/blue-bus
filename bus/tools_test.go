@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,9 +35,9 @@ func newTestServer(t *testing.T) *httptest.Server {
 	return ts
 }
 
-// callTool sends a JSON-RPC tools/call POST to ts and returns the parsed
-// content of the first text result item.  token may be empty.
-func callTool(t *testing.T, ts *httptest.Server, name string, args map[string]any, token string) map[string]any {
+// callToolRaw sends a JSON-RPC tools/call POST to the given URL and returns
+// the parsed content of the first text result item. token may be empty.
+func callToolRaw(t *testing.T, url string, name string, args map[string]any, token string) map[string]any {
 	t.Helper()
 
 	body, err := json.Marshal(map[string]any{
@@ -50,14 +51,14 @@ func callTool(t *testing.T, ts *httptest.Server, name string, args map[string]an
 	})
 	require.NoError(t, err, "marshal tool call")
 
-	req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, url+"/mcp", bytes.NewReader(body))
 	require.NoError(t, err, "build request")
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("X-Bus-Token", token)
 	}
 
-	resp, err := ts.Client().Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err, "POST /mcp")
 	defer resp.Body.Close()
 
@@ -94,10 +95,95 @@ func callTool(t *testing.T, ts *httptest.Server, name string, args map[string]an
 	return out
 }
 
+// callTool sends a JSON-RPC tools/call POST to ts and returns the parsed
+// content of the first text result item. token may be empty.
+func callTool(t *testing.T, ts *httptest.Server, name string, args map[string]any, token string) map[string]any {
+	t.Helper()
+	return callToolRaw(t, ts.URL, name, args, token)
+}
+
+// joinAs calls the join tool with the given role and returns the resulting token.
+func joinAs(t *testing.T, ts *httptest.Server, role string) string {
+	t.Helper()
+	result := callTool(t, ts, "join", map[string]any{"role": role}, "")
+	token, ok := result["token"].(string)
+	require.True(t, ok, "join did not return a string token")
+	require.NotEmpty(t, token, "join returned empty token")
+	return token
+}
+
 func TestJoin_ReturnsToken(t *testing.T) {
 	srv := newTestServer(t)
 	result := callTool(t, srv, "join", map[string]any{"role": "frontend"}, "")
 	token, ok := result["token"].(string)
 	assert.True(t, ok)
 	assert.NotEmpty(t, token)
+}
+
+func TestSendAndRecv_BasicDelivery(t *testing.T) {
+	srv := newTestServer(t)
+	senderToken := joinAs(t, srv, "replication")
+	recvToken := joinAs(t, srv, "frontend")
+
+	sendResult := callTool(t, srv, "send", map[string]any{
+		"to": "frontend", "message": "contract updated",
+	}, senderToken)
+	assert.NotEmpty(t, sendResult["message_id"])
+
+	recvResult := callTool(t, srv, "recv", map[string]any{}, recvToken)
+	msgs := recvResult["messages"].([]any)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "contract updated", msgs[0].(map[string]any)["body"])
+}
+
+func TestRecv_EmptyOnFreshSession(t *testing.T) {
+	srv := newTestServer(t)
+	token := joinAs(t, srv, "gateway")
+	result := callTool(t, srv, "recv", map[string]any{}, token)
+	msgs := result["messages"].([]any)
+	assert.Empty(t, msgs)
+}
+
+func TestRecv_NotDeliveredTwice(t *testing.T) {
+	srv := newTestServer(t)
+	sender := joinAs(t, srv, "replication")
+	receiver := joinAs(t, srv, "frontend")
+	callTool(t, srv, "send", map[string]any{"to": "frontend", "message": "once"}, sender)
+	callTool(t, srv, "recv", map[string]any{}, receiver) // first recv marks delivered
+	result := callTool(t, srv, "recv", map[string]any{}, receiver)
+	assert.Empty(t, result["messages"].([]any))
+}
+
+func TestSend_Broadcast(t *testing.T) {
+	srv := newTestServer(t)
+	sender := joinAs(t, srv, "replication")
+	r1 := joinAs(t, srv, "frontend")
+	r2 := joinAs(t, srv, "gateway")
+	callTool(t, srv, "send", map[string]any{"to": "*", "message": "broadcast"}, sender)
+	assert.Len(t, callTool(t, srv, "recv", map[string]any{}, r1)["messages"].([]any), 1)
+	assert.Len(t, callTool(t, srv, "recv", map[string]any{}, r2)["messages"].([]any), 1)
+}
+
+func TestRecv_ThreadIDFilter(t *testing.T) {
+	srv := newTestServer(t)
+	sender := joinAs(t, srv, "replication")
+	receiver := joinAs(t, srv, "frontend")
+	callTool(t, srv, "send", map[string]any{"to": "frontend", "message": "in-thread", "thread_id": "verify-mock"}, sender)
+	callTool(t, srv, "send", map[string]any{"to": "frontend", "message": "other"}, sender)
+	result := callTool(t, srv, "recv", map[string]any{"thread_id": "verify-mock"}, receiver)
+	msgs := result["messages"].([]any)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "in-thread", msgs[0].(map[string]any)["body"])
+}
+
+func TestSend_LargePayload(t *testing.T) {
+	srv := newTestServer(t)
+	sender := joinAs(t, srv, "gateway")
+	receiver := joinAs(t, srv, "replication")
+	large := strings.Repeat("x", 100_000)
+	callTool(t, srv, "send", map[string]any{"to": "replication", "message": large}, sender)
+	result := callTool(t, srv, "recv", map[string]any{}, receiver)
+	msgs := result["messages"].([]any)
+	require.Len(t, msgs, 1)
+	assert.Equal(t, 100_000, len(msgs[0].(map[string]any)["body"].(string)))
 }

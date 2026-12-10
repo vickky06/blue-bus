@@ -51,20 +51,22 @@ func (s *Server) Handler() http.Handler {
 		s.handleJoin,
 	)
 
-	// send — stub
+	// send
 	mcpServer.AddTool(
 		mcp.NewTool("send",
 			mcp.WithDescription("Send a message to a role"),
-			mcp.WithString("to", mcp.Description("Target role"), mcp.Required()),
-			mcp.WithString("body", mcp.Description("Message body"), mcp.Required()),
+			mcp.WithString("to", mcp.Description("Target role or * for broadcast"), mcp.Required()),
+			mcp.WithString("message", mcp.Description("Message body"), mcp.Required()),
+			mcp.WithString("thread_id", mcp.Description("Optional thread ID for scoped conversations")),
 		),
 		s.handleSend,
 	)
 
-	// recv — stub
+	// recv
 	mcpServer.AddTool(
 		mcp.NewTool("recv",
 			mcp.WithDescription("Receive pending messages"),
+			mcp.WithString("thread_id", mcp.Description("Optional thread ID filter")),
 		),
 		s.handleRecv,
 	)
