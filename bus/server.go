@@ -85,7 +85,8 @@ func (s *Server) Handler() http.Handler {
 	mcpServer.AddTool(
 		mcp.NewTool("lookup",
 			mcp.WithDescription("Look up a value from the registry"),
-			mcp.WithString("key", mcp.Description("Registry key to look up"), mcp.Required()),
+			mcp.WithString("role", mcp.Description("Optional role filter")),
+			mcp.WithString("key", mcp.Description("Optional registry key filter")),
 		),
 		s.handleLookup,
 	)
