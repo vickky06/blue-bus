@@ -220,3 +220,42 @@ func TestLookup_NoFilter_ReturnsAll(t *testing.T) {
 	result := callTool(t, srv, "lookup", map[string]any{}, "")
 	assert.Len(t, result["entries"].([]any), 2)
 }
+
+// newTestStoreOnly creates a store backed by a temporary SQLite DB without
+// creating sessions or a bus.Server.  It is used by restart tests that need to
+// share a store across two server instances.
+func newTestStoreOnly(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := store.New(fmt.Sprintf("%s/test.db", dir))
+	require.NoError(t, err, "store.New")
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func TestRestart_NewSessionDoesNotReceiveOldMessages(t *testing.T) {
+	db := newTestStoreOnly(t) // shared store, session store replaced below
+	sess1 := sessions.New()
+	srv1 := httptest.NewServer(bus.New(db, sess1).Handler())
+	defer srv1.Close()
+
+	senderToken := callToolRaw(t, srv1.URL, "join", map[string]any{"role": "replication"}, "")["token"].(string)
+	// gateway joins session 1
+	gwToken1 := callToolRaw(t, srv1.URL, "join", map[string]any{"role": "gateway"}, "")["token"].(string)
+	// send while gateway is connected
+	callToolRaw(t, srv1.URL, "send", map[string]any{"to": "gateway", "message": "pre-restart"}, senderToken)
+	// gateway reads it
+	r1 := callToolRaw(t, srv1.URL, "recv", map[string]any{}, gwToken1)
+	assert.Len(t, r1["messages"].([]any), 1)
+
+	// simulate server restart: new sessions store, same DB
+	sess2 := sessions.New()
+	srv2 := httptest.NewServer(bus.New(db, sess2).Handler())
+	defer srv2.Close()
+
+	// gateway re-joins with new session
+	gwToken2 := callToolRaw(t, srv2.URL, "join", map[string]any{"role": "gateway"}, "")["token"].(string)
+	// should NOT receive the old already-delivered message
+	r2 := callToolRaw(t, srv2.URL, "recv", map[string]any{}, gwToken2)
+	assert.Empty(t, r2["messages"].([]any))
+}
