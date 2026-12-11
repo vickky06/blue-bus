@@ -31,13 +31,20 @@ func (s *Store) InsertMessage(msg Message) error {
 
 // RecordDeliveries inserts one row per connectionID into message_deliveries,
 // linking them to messageID. Duplicate (message_id, connection_id) pairs are
-// silently skipped via INSERT OR IGNORE.
+// silently skipped via INSERT OR IGNORE. All inserts run inside a single
+// transaction so a partial broadcast is never committed.
 func (s *Store) RecordDeliveries(messageID string, connectionIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
 	for _, connID := range connectionIDs {
-		_, err := s.db.Exec(
+		_, err := tx.Exec(
 			`INSERT OR IGNORE INTO message_deliveries (message_id, connection_id)
 			 VALUES (?, ?)`,
 			messageID, connID,
@@ -46,7 +53,7 @@ func (s *Store) RecordDeliveries(messageID string, connectionIDs []string) error
 			return err
 		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 // GetUndelivered returns all messages that have a delivery record for
@@ -108,4 +115,71 @@ func (s *Store) MarkDelivered(messageID, connectionID string) error {
 		return err
 	}
 	return nil
+}
+
+// GetAndMarkDelivered fetches all undelivered messages for connectionID and
+// marks them delivered within a single transaction, preventing two concurrent
+// recv calls from returning the same messages.
+func (s *Store) GetAndMarkDelivered(connectionID, threadID string) ([]Message, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	query := `
+		SELECT m.id, m.thread_id, m.from_role, m.to_role, m.body, m.created_at
+		FROM messages m
+		JOIN message_deliveries md
+		  ON md.message_id = m.id
+		WHERE md.connection_id = ?
+		  AND md.delivered_at IS NULL`
+
+	args := []any{connectionID}
+	if threadID != "" {
+		query += ` AND m.thread_id = ?`
+		args = append(args, threadID)
+	}
+
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	msgs := []Message{}
+	for rows.Next() {
+		var msg Message
+		if err := rows.Scan(
+			&msg.ID, &msg.ThreadID, &msg.FromRole, &msg.ToRole,
+			&msg.Body, &msg.CreatedAt,
+		); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		msgs = append(msgs, msg)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, msg := range msgs {
+		_, err := tx.Exec(
+			`UPDATE message_deliveries
+			 SET delivered_at = datetime('now')
+			 WHERE message_id = ? AND connection_id = ?`,
+			msg.ID, connectionID,
+		)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return msgs, nil
 }

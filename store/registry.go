@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"strings"
 	"time"
 )
@@ -22,7 +24,11 @@ func (s *Store) UpsertEntry(e Entry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	id := e.Role + "/" + e.Key
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return err
+	}
+	id := hex.EncodeToString(b)
 	_, err := s.db.Exec(
 		`INSERT INTO registry (id, role, key, value, description, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)

@@ -36,8 +36,8 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", srv.Handler())
 
-	fmt.Fprintf(os.Stderr, "blue-bus listening on :%s\n", *port)
-	if err := http.ListenAndServe(":"+*port, mux); err != nil {
+	fmt.Fprintf(os.Stderr, "blue-bus listening on 127.0.0.1:%s\n", *port)
+	if err := http.ListenAndServe("127.0.0.1:"+*port, mux); err != nil {
 		log.Fatalf("blue-bus: listen: %v", err)
 	}
 }

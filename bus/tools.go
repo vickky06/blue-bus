@@ -103,15 +103,9 @@ func (s *Server) handleRecv(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	args := req.GetArguments()
 	threadID, _ := args["thread_id"].(string)
 
-	msgs, err := s.db.GetUndelivered(sess.ConnectionID, threadID)
+	msgs, err := s.db.GetAndMarkDelivered(sess.ConnectionID, threadID)
 	if err != nil {
-		return nil, fmt.Errorf("handleRecv: GetUndelivered: %w", err)
-	}
-
-	for _, msg := range msgs {
-		if err := s.db.MarkDelivered(msg.ID, sess.ConnectionID); err != nil {
-			return nil, fmt.Errorf("handleRecv: MarkDelivered %s: %w", msg.ID, err)
-		}
+		return nil, fmt.Errorf("handleRecv: GetAndMarkDelivered: %w", err)
 	}
 
 	type msgOut struct {
